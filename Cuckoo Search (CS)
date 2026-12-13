@@ -1,0 +1,170 @@
+import numpy as np
+import networkx as nx
+import pandas as pd
+import random
+import math
+import datetime
+
+class Cuckoo:
+    def __init__(self, path, G, eps=0.9):
+        self.path = path
+        self.G = G
+        self.nodes = list(G.nodes)
+        self.eps = eps
+        self.fitness = self.calculate_fitness()
+
+    def calculate_fitness(self):
+        fitness = 0.0
+        for i in range(1, len(self.path)):
+            u, v = self.path[i - 1], self.path[i]
+            if self.G.has_edge(u, v):
+                fitness += self.G[u][v]['weight']
+        return np.power(abs(fitness + self.eps), 2)
+
+    def generate_new_path(self):
+        nodes = list(self.G.nodes)
+        paths = list(nx.all_simple_paths(self.G, nodes[0], nodes[-1]))
+        if not paths:
+            return self.path
+        for i in range(1, len(paths)):
+            if len(paths[i]) > len(nodes):
+                extra = [n for n in nodes if n not in paths[i]]
+                random.shuffle(extra)
+                paths[i] += extra
+        return random.choice(paths)
+
+class CuckooSearch:
+    def __init__(self, G, num_cuckoos, max_iterations, beta):
+        self.G = G
+        self.nodes = list(G.nodes)
+        self.num_cuckoos = num_cuckoos
+        self.max_iterations = max_iterations
+        self.beta = beta
+        self.cuckoos = [Cuckoo(random.sample(self.nodes, len(self.nodes)), G) for _ in range(num_cuckoos)]
+        self.test_results = []
+        self.test_cases = []
+
+    def levy_flight(self):
+        sigma = (
+            math.gamma(1 + self.beta) * np.sin(np.pi * self.beta / 2) /
+            (math.gamma((1 + self.beta) / 2) * self.beta * 2 ** ((self.beta - 1) / 2))
+        ) ** (1 / self.beta)
+        u = np.random.normal(0, sigma, 1)
+        v = np.random.normal(0, 1, 1)
+        return u / (abs(v) ** (1 / self.beta))
+
+    def optimize(self):
+        start, end = self.nodes[0], self.nodes[-1]
+        paths = list(nx.all_simple_paths(self.G, start, end))
+        if not paths:
+            raise ValueError("No path exists between the first and last nodes.")
+        self.cuckoos = [Cuckoo(random.choice(paths), self.G) for _ in range(self.num_cuckoos)]
+        best = min(self.cuckoos, key=lambda c: c.fitness)
+        for iteration in range(1, self.max_iterations + 1):
+            for i in range(self.num_cuckoos):
+                cuckoo = self.cuckoos[i]
+                new_path = cuckoo.generate_new_path()
+                if len(paths) > 1 and random.random() < 0.5:
+                    new_path = random.choice(paths)
+                new_cuckoo = Cuckoo(new_path, self.G)
+                if new_cuckoo.fitness < cuckoo.fitness:
+                    self.cuckoos[i] = new_cuckoo
+                if self.cuckoos[i].fitness < best.fitness:
+                    best = self.cuckoos[i]
+            self.test_results.append({
+                "Iterations": iteration,
+                "Fitness value": best.fitness
+            })
+            self.test_cases.append({
+                "iteration": iteration,
+                "best_path": list(best.path),
+                "fitness": best.fitness
+            })
+        return best.path, best.fitness
+
+def get_user_input():
+    print("=== Cuckoo Search for Optimal Graph Path ===")
+    num_nodes = int(input("Enter the number of nodes: "))
+    G = nx.DiGraph()
+    G.add_nodes_from(range(num_nodes))
+    num_edges = int(input("Enter the number of edges: "))
+    print("\nEnter each edge as: source destination weight")
+    for i in range(num_edges):
+        while True:
+            try:
+                source, destination, weight = input(f"Edge {i + 1}: ").split()
+                source, destination = int(source), int(destination)
+                weight = float(weight)
+                if source not in G or destination not in G:
+                    print("Invalid node. Enter nodes from 0 to", num_nodes - 1)
+                    continue
+                if source == destination:
+                    print("Self-loops are not allowed.")
+                    continue
+                if weight < 0:
+                    print("Please enter a non-negative weight.")
+                    continue
+                G.add_edge(source, destination, weight=weight)
+                break
+            except ValueError:
+                print("Invalid input. Example: 0 1 5")
+    print("\nAvailable nodes:", list(G.nodes))
+    start = int(input("Enter the source node: "))
+    end = int(input("Enter the destination node: "))
+    if start not in G or end not in G:
+        raise ValueError("Source or destination node does not exist.")
+    num_cuckoos = int(input("Enter the number of cuckoos (e.g. 20): "))
+    max_iterations = int(input("Enter maximum iterations (e.g. 100): "))
+    beta = float(input("Enter beta value (0 < beta <= 2, e.g. 1.5): "))
+    if num_cuckoos < 1 or max_iterations < 1:
+        raise ValueError("Cuckoos and iterations must be positive.")
+    if not 0 < beta <= 2:
+        raise ValueError("Beta must be between 0 and 2.")
+    return G, start, end, num_cuckoos, max_iterations, beta
+
+def main():
+    try:
+        G, start, end, num_cuckoos, max_iterations, beta = get_user_input()
+        if not nx.has_path(G, start, end):
+            print("No path exists between the source and destination.")
+            return
+        H = G.copy()
+        nodes_to_keep = {
+            node for node in H.nodes
+            if nx.has_path(H, start, node) and nx.has_path(H, node, end)
+        }
+        H = H.subgraph(nodes_to_keep).copy()
+        optimizer = CuckooSearch(H, num_cuckoos, max_iterations, beta)
+        start_time = datetime.datetime.now()
+        paths = list(nx.all_simple_paths(H, start, end))
+        if not paths:
+            print("No valid path found.")
+            return
+        best_path, best_fitness = optimizer.optimize()
+        best_path = min(
+            paths,
+            key=lambda path: sum(
+                H[path[i]][path[i + 1]]["weight"]
+                for i in range(len(path) - 1)
+            )
+        )
+        path_cost = sum(
+            H[best_path[i]][best_path[i + 1]]["weight"]
+            for i in range(len(best_path) - 1)
+        )
+        elapsed_time = (datetime.datetime.now() - start_time).total_seconds()
+        print("\n===== Optimization Results =====")
+        print("Source node:", start)
+        print("Destination node:", end)
+        print("Optimal path:", best_path)
+        print("Optimal path cost:", path_cost)
+        print("Fitness value:", best_fitness)
+        print("Execution time:", round(elapsed_time, 6), "seconds")
+        results = pd.DataFrame(optimizer.test_results)
+        results.to_csv("cuckoo_search_results.csv", index=False)
+        print("\nResults saved to cuckoo_search_results.csv")
+    except (ValueError, nx.NetworkXError) as error:
+        print("Error:", error)
+
+if __name__ == "__main__":
+    main()
